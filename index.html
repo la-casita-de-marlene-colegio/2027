@@ -1066,6 +1066,8 @@
       ],
       adminAccount: {email:'admin@lcdm.com',password:'2027ACCESOLCDM',active:true},
       permissionEvents: [],
+      documents: [],
+      reads: [],
       schedules: {
         nutri: 'Lunes y Miércoles 9:00 a. m. – 12:00 p. m.',
         psico: 'Martes y Jueves 9:30 a. m. – 12:30 p. m.',
@@ -1077,7 +1079,7 @@
 
     // ===== Firebase Realtime Database: sincronización en tiempo real =====
     const DB_URL = 'https://lacasitademarlene2027-default-rtdb.firebaseio.com/';
-    const LISTS = { teachers:'handle', families:'handle', requests:'id', vouchers:'id', paymentConcepts:'id', appointments:'id', announcements:'id', resources:'id', permissionEvents:'id' };
+    const LISTS = { teachers:'handle', families:'handle', requests:'id', vouchers:'id', paymentConcepts:'id', appointments:'id', announcements:'id', resources:'id', permissionEvents:'id', documents:'id', reads:'id' };
     let uidSeq = 0;
     const newId = () => `${Date.now().toString(36)}${(uidSeq++).toString(36)}${Math.random().toString(36).slice(2,6)}`.toUpperCase();
     const fbKey = v => encodeURIComponent(String(v)).replace(/\./g,'%2E');
@@ -1582,6 +1584,101 @@
       navigate('familia');
     });
 
+    // ===== Documentos de lectura obligatoria =====
+    const hasRead = (fam, d) => (db.reads||[]).some(r => r.handle === fam.handle && r.docId === d.id && r.version === d.version);
+    const pendingDocs = fam => (db.documents||[]).filter(d => !hasRead(fam, d));
+    let editingDoc = null;
+
+    function docBox(id, parent, before) {
+      let el = document.getElementById(id);
+      if (!el) { el = document.createElement('section'); el.id = id; el.className = 'rounded-2xl bg-white border-2 border-[#A7E9DC] p-4 space-y-3 text-sm my-3'; parent.insertBefore(el, before); }
+      return el;
+    }
+    function renderDocsFamily(fam) {
+      const content = document.getElementById('famContent');
+      const box = docBox('famDocs', content.parentNode, content);
+      const docs = db.documents || [];
+      box.classList.toggle('hidden', !docs.length);
+      if (!docs.length) return;
+      const pending = pendingDocs(fam).length;
+      document.getElementById('gatekeeperBox').classList.add('hidden');
+      content.classList.toggle('hidden', pending > 0);
+      box.innerHTML = `<h3 class="font-extrabold">Documentos del colegio</h3><p>${pending ? `Tienes ${pending} por leer. Márcalos todos para ver tu portal.` : 'Estás al día.'}</p>` + docs.map(d => {
+        const read = hasRead(fam, d);
+        const before = (db.reads||[]).some(r => r.handle === fam.handle && r.docId === d.id);
+        return `<article class="rounded-xl border p-3 space-y-2 ${read ? '' : 'bg-amber-50 border-amber-300'}">
+          <p class="font-bold">${d.title} ${read ? '· Leído ✓' : before ? '· ACTUALIZADO' : '· NUEVO'}</p>
+          <p class="whitespace-pre-wrap">${d.content || ''}</p>
+          ${d.fileData ? `<button type="button" onclick="downloadDoc('${d.id}')" class="px-3 py-2 rounded-lg bg-slate-200 font-bold">Descargar ${d.fileName}</button>` : ''}
+          ${read ? '' : `<button type="button" onclick="markDocRead('${d.id}',${d.version})" class="px-3 py-2 rounded-lg bg-[#0D44A5] text-white font-bold">Sí, ya lo leí</button>`}
+        </article>`;
+      }).join('');
+    }
+    window.downloadDoc = id => { const d = db.documents.find(x => x.id === id); if (!d?.fileData?.startsWith('data:')) return; const a = document.createElement('a'); a.href = d.fileData; a.download = d.fileName || 'documento'; a.click(); };
+    window.markDocRead = (docId, version) => {
+      const fam = currentFamily(), d = db.documents.find(x => x.id === docId);
+      if (!fam || !d) return;
+      if (d.version !== version) { renderFamilyPortal(); return toast('El documento acaba de cambiar. Léelo de nuevo.'); }
+      const id = `${fam.handle}_${docId}`;
+      db.reads = db.reads.filter(r => r.id !== id);
+      db.reads.push({ id, handle: fam.handle, docId, version, date: new Date().toLocaleString('es-PE') });
+      fam.guidelinesConfirmed = !pendingDocs(fam).length;
+      saveState(); renderFamilyPortal(); toast('Lectura registrada.');
+    };
+
+    function renderDocsAdmin() {
+      const view = document.getElementById('view-admin');
+      const box = docBox('adminDocs', view, view.firstChild);
+      if (!box.firstChild) {
+        box.innerHTML = `<h3 class="font-extrabold">Lineamientos y documentos de lectura obligatoria</h3>
+          <form id="docForm" class="space-y-2">
+            <input id="docTitle" required placeholder="Título" class="w-full border rounded-lg p-2">
+            <textarea id="docContent" rows="3" placeholder="Texto o indicaciones" class="w-full border rounded-lg p-2"></textarea>
+            <input id="docFile" type="file" class="w-full">
+            <button id="docSave" class="px-3 py-2 rounded-lg bg-[#0D44A5] text-white font-bold">Publicar documento</button>
+            <button type="reset" class="px-3 py-2 rounded-lg bg-slate-200 font-bold">Cancelar</button>
+          </form><div id="docList" class="space-y-2"></div>`;
+        const form = box.querySelector('#docForm');
+        form.addEventListener('reset', () => { editingDoc = null; document.getElementById('docSave').textContent = 'Publicar documento'; });
+        form.addEventListener('submit', e => {
+          e.preventDefault();
+          const file = document.getElementById('docFile').files[0];
+          if (file && file.size > 3*1024*1024) return toast('El archivo debe pesar menos de 3 MB.');
+          const title = clean(document.getElementById('docTitle').value.trim()), content = clean(document.getElementById('docContent').value.trim()), id = editingDoc;
+          if (!title) return toast('Escribe un título.');
+          const publish = fileData => {
+            let d = db.documents.find(x => x.id === id);
+            if (id && !d) return toast('Ese documento ya fue eliminado.');
+            if (!d) { d = { id: 'DOC-' + newId(), version: 0, fileData: '', fileName: '' }; db.documents.push(d); }
+            Object.assign(d, { title, content, version: Date.now() });
+            if (fileData) Object.assign(d, { fileData, fileName: clean(file.name) });
+            db.families.forEach(f => f.guidelinesConfirmed = false);
+            saveState(); form.reset(); renderDocsAdmin(); toast('Publicado. Las familias deben leerlo.');
+          };
+          if (!file) return publish('');
+          const reader = new FileReader(); reader.onload = () => publish(reader.result); reader.onerror = () => toast('No se pudo leer el archivo.'); reader.readAsDataURL(file);
+        });
+      }
+      document.getElementById('docList').innerHTML = (db.documents||[]).map(d => {
+        const missing = db.families.filter(f => f.active && !hasRead(f, d));
+        return `<div class="rounded-lg border p-3 space-y-1"><strong>${d.title}</strong>${d.fileName ? ` · ${d.fileName}` : ''}<p class="text-slate-500">${missing.length ? 'Falta que lean: ' + missing.map(f => f.handle).join(', ') : 'Sin lecturas pendientes.'}</p>
+          <button type="button" onclick="editDoc('${d.id}')" class="px-3 py-1.5 rounded-lg bg-indigo-600 text-white">Modificar</button>
+          <button type="button" onclick="deleteDoc('${d.id}')" class="px-3 py-1.5 rounded-lg bg-rose-600 text-white">Eliminar</button></div>`;
+      }).join('') || '<p class="text-slate-400">Aún no hay documentos.</p>';
+    }
+    window.editDoc = id => { const d = db.documents.find(x => x.id === id); if (!d) return; editingDoc = id; docTitle.value = d.title; docContent.value = d.content || ''; dirty.add('docTitle'); dirty.add('docContent'); document.getElementById('docSave').textContent = 'Guardar cambios'; document.getElementById('docForm').scrollIntoView({block:'center'}); };
+    window.deleteDoc = id => { if (!confirm('¿Eliminar este documento?')) return; db.documents = db.documents.filter(d => d.id !== id); db.reads = db.reads.filter(r => r.docId !== id); saveState(); renderAdminPanel(); toast('Documento eliminado.'); };
+
+    // ===== Pensión con descuento (válido del 28 al 30) =====
+    function pensionInfo(fam, now = new Date()) {
+      const custom = Number(fam.customDiscountAmount ?? 350);
+      const has = custom >= 0 && custom < 350;
+      const inDate = now.getDate() >= 28 && now.getDate() <= 30;
+      return { custom, has, inDate, amount: has && inDate ? custom : 350 };
+    }
+    let lastDay = new Date().toDateString();
+    setInterval(() => { const today = new Date().toDateString(); if (today !== lastDay) { lastDay = today; if (currentRoute() === 'familia') renderFamilyPortal(); } }, 60000);
+
     // Portal Familiar
     function currentFamily() {
       return db.families.find((f) => f.handle === db.session.handle);
@@ -1606,19 +1703,14 @@
         </div>
       `).join('');
 
-      // Mostrar únicamente el monto que corresponde a la familia.
-      const day = new Date().getDate();
-      const isDiscountWindow = day >= 28 && day <= 30;
-      const customAmount = Number(fam.customDiscountAmount ?? 350);
-      const hasPersonalDiscount = customAmount > 0 && customAmount < 350;
-      const amount = hasPersonalDiscount && isDiscountWindow ? customAmount : 350;
-      document.getElementById('pensionQuoteLabel').textContent = 'PENSIÓN · PAGO REGULAR:';
-      document.getElementById('pensionQuoteAmount').textContent = `S/${amount}`;
+      const p = pensionInfo(fam);
+      document.getElementById('pensionQuoteLabel').textContent = p.has && p.inDate ? 'PENSIÓN CON TU DESCUENTO:' : 'PENSIÓN · PAGO REGULAR:';
+      document.getElementById('pensionQuoteAmount').textContent = `S/${p.amount}`;
       const dateRule = document.getElementById('pensionDateRule');
-      dateRule.textContent = hasPersonalDiscount
-        ? (isDiscountWindow ? `Descuento personalizado vigente hasta el día 30: S/${customAmount}.` : `Tu descuento personalizado de S/${customAmount} aplica del 28 al 30 de cada mes. Fuera de ese plazo, la pensión es S/350.`)
-        : '';
-      dateRule.classList.toggle('hidden', !hasPersonalDiscount);
+      dateRule.textContent = !p.has ? '' : p.inDate
+        ? `Pago regular: S/350. Con tu descuento pagas S/${p.custom} hasta el día 30.`
+        : `Pago regular: S/350. Tu descuento (pagas S/${p.custom}) aplica del 28 al 30; fuera de esas fechas corresponde S/350.`;
+      dateRule.classList.toggle('hidden', !p.has);
 
       const famVouchers = db.vouchers.filter((v) => v.handle === fam.handle);
       const familyConcepts = document.getElementById('familyPaymentConceptsList');
@@ -1701,6 +1793,7 @@
 
       document.getElementById('famFilesList').innerHTML = renderRes('ARCHIVOS');
       document.getElementById('famMaterialsList').innerHTML = renderRes('MATERIALES');
+      renderDocsFamily(fam);
     }
 
     window.downloadResource = (id) => {
@@ -1756,9 +1849,9 @@
       const monthKey = `${now.getFullYear()}-${String(now.getMonth()+1).padStart(2,'0')}`;
       const existing = db.vouchers.find(v => v.handle === fam.handle && v.type === 'PENSIÓN' && v.monthKey === monthKey);
       if (existing) { toast(`Ya existe un voucher de pensión para ${monthKey}. No se puede generar otro este mes.`); return; }
-      const day = now.getDate();
-      const isDiscountDay = day >= 28 && day <= 30;
-      const amount = isDiscountDay ? Number(fam.customDiscountAmount ?? 310) : 350;
+      const p = pensionInfo(fam, now);
+      const isDiscountDay = p.has && p.inDate;
+      const amount = p.amount;
       db.vouchers.unshift({
         id: 'VCH-' + newId(),
         code: makeVoucherCode('PEN', now),
@@ -1978,6 +2071,7 @@
       document.getElementById('schedPsico').value = db.schedules.psico;
       document.getElementById('schedMed').value = db.schedules.med;
       document.getElementById('schedBball').value = db.schedules.bball;
+      renderDocsAdmin();
     }
 
     window.approveRequest = (id) => {
@@ -1997,7 +2091,7 @@
           active: true,
           status: 'VACANTE RESERVADA',
           guidelinesConfirmed: false,
-          customDiscountAmount: 310,
+          customDiscountAmount: 350,
           hasUniform: false
         };
         db.families.push(fam);
