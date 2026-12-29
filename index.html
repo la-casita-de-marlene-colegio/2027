@@ -337,9 +337,6 @@
             <button data-route="reserva" class="drawer-link w-full text-left px-3.5 py-2.5 rounded-xl hover:bg-white/10 transition flex items-center justify-between">
               <span>Reserva y Precios 2027</span><span class="text-xs text-mint-400">02</span>
             </button>
-            <button data-route="confirmar" class="drawer-link w-full text-left px-3.5 py-2.5 rounded-xl hover:bg-white/10 transition flex items-center justify-between">
-              <span>Confirmar Vacante</span><span class="text-xs text-mint-400">03</span>
-            </button>
             <button data-route="login" class="drawer-link w-full text-left px-3.5 py-2.5 rounded-xl hover:bg-white/10 transition flex items-center justify-between">
               <span>Portal Familiar</span><span class="text-xs text-skybrand-400">04</span>
             </button>
@@ -1266,6 +1263,8 @@
         db.session.loginMode = 'family';
         route = 'login';
       }
+
+      if (route === 'confirmar' && !db.draftReservation) route = 'reserva';
 
       routeOrder.forEach((r) => {
         document.getElementById(`view-${r}`).classList.toggle('hidden', r !== route);
